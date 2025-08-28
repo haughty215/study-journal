@@ -1,0 +1,615 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+
+// --- Lightweight ID helper
+const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+// --- Local Storage helpers
+const STORAGE_KEY = "studyJournal_v1";
+const loadState = () => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!Array.isArray(data?.topics)) return null;
+    return data;
+  } catch (e) {
+    console.warn("Failed to load state", e);
+    return null;
+  }
+};
+const saveState = (state) => {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (e) {
+    console.warn("Failed to save state", e);
+  }
+};
+
+// --- Data Types (JSDoc for clarity)
+/**
+ * @typedef {Object} Lab
+ * @property {string} id
+ * @property {string} title
+ * @property {"todo"|"in-progress"|"done"} status
+ * @property {string=} link
+ * @property {string=} notes
+ */
+/**
+ * @typedef {Object} Subtopic
+ * @property {string} id
+ * @property {string} title
+ * @property {Lab[]} labs
+ * @property {string=} notes
+ */
+/**
+ * @typedef {Object} Topic
+ * @property {string} id
+ * @property {string} title
+ * @property {string=} color
+ * @property {string=} notes
+ * @property {Subtopic[]} subtopics
+ * @property {number=} order
+ */
+
+const defaultData = {
+  topics: /** @type {Topic[]} */ ([
+    {
+      id: uid(),
+      title: "My First Topic",
+      color: "#4f46e5",
+      notes: "You can track subtopics and labs. Click around!",
+      order: 0,
+      subtopics: [
+        {
+          id: uid(),
+          title: "Introduction",
+          notes: "High-level overview and goals.",
+          labs: [
+            { id: uid(), title: "Read overview", status: "done" },
+            { id: uid(), title: "Watch intro video", status: "in-progress", link: "https://example.com" },
+          ],
+        },
+        {
+          id: uid(),
+          title: "Hands-on",
+          labs: [
+            { id: uid(), title: "Lab 1: Setup", status: "todo" },
+            { id: uid(), title: "Lab 2: Build", status: "todo" },
+          ],
+        },
+      ],
+    },
+  ]),
+};
+
+// --- Pretty UI atoms (no external UI lib required)
+const Chip = ({ children, className = "" }) => (
+  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${className}`}>{children}</span>
+);
+
+const Badge = ({ children }) => (
+  <span className="rounded-xl bg-gray-100 dark:bg-zinc-800 px-2 py-1 text-xs font-medium text-gray-600 dark:text-zinc-300">{children}</span>
+);
+
+const IconButton = ({ title, onClick, children }) => (
+  <button
+    title={title}
+    onClick={onClick}
+    className="p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-zinc-800 transition shadow-sm border border-transparent hover:border-gray-200 dark:hover:border-zinc-700"
+  >
+    {children}
+  </button>
+);
+
+const TextField = React.forwardRef(({ value, onChange, placeholder, className = "" }, ref) => (
+  <input
+    ref={ref}
+    value={value}
+    onChange={(e) => onChange?.(e.target.value)}
+    placeholder={placeholder}
+    className={`w-full rounded-xl border border-gray-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 outline-none focus:ring-2 focus:ring-indigo-400/40 focus:border-indigo-400/40 ${className}`}
+  />
+));
+
+const TextArea = ({ value, onChange, placeholder, rows = 3 }) => (
+  <textarea
+    value={value}
+    onChange={(e) => onChange?.(e.target.value)}
+    placeholder={placeholder}
+    rows={rows}
+    className="w-full rounded-xl border border-gray-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 outline-none focus:ring-2 focus:ring-indigo-400/40 focus:border-indigo-400/40"
+  />
+);
+
+const Select = ({ value, onChange, options = [] }) => (
+  <select
+    value={value}
+    onChange={(e) => onChange?.(e.target.value)}
+    className="w-full rounded-xl border border-gray-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 outline-none focus:ring-2 focus:ring-indigo-400/40 focus:border-indigo-400/40"
+  >
+    {options.map((opt) => (
+      <option key={opt.value} value={opt.value}>
+        {opt.label}
+      </option>
+    ))}
+  </select>
+);
+
+function ProgressRing({ value = 0 }) {
+  const radius = 20;
+  const stroke = 4;
+  const normalizedRadius = radius - stroke * 0.5;
+  const circumference = normalizedRadius * 2 * Math.PI;
+  const strokeDashoffset = circumference - (value / 100) * circumference;
+  return (
+    <svg height={radius * 2} width={radius * 2}>
+      <circle
+        stroke="#e5e7eb"
+        fill="transparent"
+        strokeWidth={stroke}
+        r={normalizedRadius}
+        cx={radius}
+        cy={radius}
+      />
+      <circle
+        stroke="#4f46e5"
+        fill="transparent"
+        strokeLinecap="round"
+        strokeWidth={stroke}
+        strokeDasharray={`${circumference} ${circumference}`}
+        style={{ strokeDashoffset, transition: "stroke-dashoffset 400ms ease" }}
+        r={normalizedRadius}
+        cx={radius}
+        cy={radius}
+      />
+    </svg>
+  );
+}
+
+// --- Dialog (headless)
+function Dialog({ open, onClose, title, children, footer }) {
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center">
+      <div className="absolute inset-0 bg-black/40" onClick={onClose} />
+      <div className="relative w-full max-w-xl rounded-2xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 shadow-2xl p-4 sm:p-6">
+        <div className="flex items-center justify-between gap-3 pb-3">
+          <h3 className="text-lg font-semibold">{title}</h3>
+          <IconButton title="Close" onClick={onClose}>
+            <span className="i-[x]">✕</span>
+          </IconButton>
+        </div>
+        <div className="space-y-4">{children}</div>
+        {footer && <div className="mt-6 flex justify-end gap-2">{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+// --- Main App
+export default function StudyJournal() {
+  const [state, setState] = useState(() => loadState() ?? defaultData);
+  const [selectedTopicId, setSelectedTopicId] = useState(() => state.topics[0]?.id ?? null);
+  const [query, setQuery] = useState("");
+  const [dialog, setDialog] = useState({ type: null, payload: null });
+  const fileInputRef = useRef(null);
+
+  useEffect(() => saveState(state), [state]);
+
+  // --- Derived
+  const selectedTopic = useMemo(() => state.topics.find(t => t.id === selectedTopicId) ?? null, [state, selectedTopicId]);
+  const filteredSubtopics = useMemo(() => {
+    if (!selectedTopic) return [];
+    if (!query.trim()) return selectedTopic.subtopics;
+    const q = query.toLowerCase();
+    return selectedTopic.subtopics.filter(st => {
+      if (st.title.toLowerCase().includes(q)) return true;
+      if (st.notes?.toLowerCase().includes(q)) return true;
+      return st.labs?.some(l => l.title.toLowerCase().includes(q) || l.notes?.toLowerCase().includes(q));
+    });
+  }, [selectedTopic, query]);
+
+  // --- Stats
+  const overall = useMemo(() => {
+    const allLabs = state.topics.flatMap(t => t.subtopics.flatMap(st => st.labs));
+    const done = allLabs.filter(l => l.status === "done").length;
+    return {
+      total: allLabs.length,
+      done,
+      percent: allLabs.length ? Math.round((done / allLabs.length) * 100) : 0,
+    };
+  }, [state]);
+
+  // --- Mutations
+  const addTopic = () => setDialog({ type: "topic", payload: { title: "", color: randomColor(), notes: "" } });
+  const editTopic = (topic) => setDialog({ type: "topic", payload: { ...topic } });
+
+  const saveTopic = (payload) => {
+    if (payload.id) {
+      setState(s => ({
+        ...s,
+        topics: s.topics.map(t => t.id === payload.id ? { ...t, ...payload } : t)
+      }));
+    } else {
+      const t = { id: uid(), title: payload.title || "Untitled", color: payload.color || randomColor(), notes: payload.notes || "", subtopics: [], order: (state.topics.length || 0) };
+      setState(s => ({ ...s, topics: [...s.topics, t] }));
+      setSelectedTopicId(t.id);
+    }
+    setDialog({ type: null, payload: null });
+  };
+
+  const deleteTopic = (id) => {
+    setState(s => ({ ...s, topics: s.topics.filter(t => t.id !== id) }));
+    if (selectedTopicId === id) setSelectedTopicId(state.topics[0]?.id ?? null);
+  };
+
+  const addSubtopic = () => setDialog({ type: "subtopic", payload: { title: "", notes: "" } });
+  const editSubtopic = (sub) => setDialog({ type: "subtopic", payload: { ...sub } });
+  const saveSubtopic = (payload) => {
+    if (!selectedTopic) return;
+    setState(s => ({
+      ...s,
+      topics: s.topics.map(t => {
+        if (t.id !== selectedTopic.id) return t;
+        if (payload.id) {
+          return { ...t, subtopics: t.subtopics.map(st => st.id === payload.id ? { ...st, ...payload } : st) };
+        }
+        return { ...t, subtopics: [...t.subtopics, { id: uid(), title: payload.title || "Untitled Subtopic", notes: payload.notes || "", labs: [] }] };
+      })
+    }));
+    setDialog({ type: null, payload: null });
+  };
+  const deleteSubtopic = (id) => {
+    if (!selectedTopic) return;
+    setState(s => ({
+      ...s,
+      topics: s.topics.map(t => t.id === selectedTopic.id ? { ...t, subtopics: t.subtopics.filter(st => st.id !== id) } : t)
+    }));
+  };
+
+  const addLab = (subId) => setDialog({ type: "lab", payload: { subId, title: "", link: "", notes: "", status: "todo" } });
+  const editLab = (subId, lab) => setDialog({ type: "lab", payload: { subId, ...lab } });
+  const saveLab = (payload) => {
+    if (!selectedTopic) return;
+    setState(s => ({
+      ...s,
+      topics: s.topics.map(t => {
+        if (t.id !== selectedTopic.id) return t;
+        return {
+          ...t,
+          subtopics: t.subtopics.map(st => {
+            if (st.id !== payload.subId) return st;
+            if (payload.id) {
+              return { ...st, labs: st.labs.map(l => l.id === payload.id ? { ...l, ...payload } : l) };
+            }
+            const newLab = { id: uid(), title: payload.title || "Untitled Lab", link: payload.link || "", notes: payload.notes || "", status: payload.status || "todo" };
+            return { ...st, labs: [...st.labs, newLab] };
+          })
+        };
+      })
+    }));
+    setDialog({ type: null, payload: null });
+  };
+
+  const deleteLab = (subId, labId) => {
+    if (!selectedTopic) return;
+    setState(s => ({
+      ...s,
+      topics: s.topics.map(t => t.id === selectedTopic.id ? {
+        ...t,
+        subtopics: t.subtopics.map(st => st.id === subId ? { ...st, labs: st.labs.filter(l => l.id !== labId) } : st)
+      } : t)
+    }));
+  };
+
+  const setLabStatus = (subId, labId, status) => {
+    if (!selectedTopic) return;
+    setState(s => ({
+      ...s,
+      topics: s.topics.map(t => t.id === selectedTopic.id ? {
+        ...t,
+        subtopics: t.subtopics.map(st => st.id === subId ? {
+          ...st,
+          labs: st.labs.map(l => l.id === labId ? { ...l, status } : l)
+        } : st)
+      } : t)
+    }));
+  };
+
+  // --- Import / Export
+  const exportJson = () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `study-journal-${new Date().toISOString().slice(0,10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+  const importJson = (file) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        if (!Array.isArray(parsed?.topics)) throw new Error("Invalid file format");
+        setState(parsed);
+        setSelectedTopicId(parsed.topics[0]?.id ?? null);
+      } catch (e) {
+        alert("Import failed: " + e.message);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  // --- Colors
+  const palette = ["#4f46e5", "#22c55e", "#06b6d4", "#f59e0b", "#ef4444", "#a855f7", "#14b8a6", "#e11d48"]; 
+  function randomColor(){ return palette[Math.floor(Math.random() * palette.length)]; }
+
+  // --- UI
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-indigo-50 to-white dark:from-black dark:to-zinc-950 text-zinc-900 dark:text-zinc-100">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pb-16">
+        {/* Header */}
+        <header className="sticky top-0 z-40 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-4 backdrop-blur supports-[backdrop-filter]:bg-white/60 dark:supports-[backdrop-filter]:bg-black/40">
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-2xl bg-indigo-600 flex items-center justify-center text-white font-bold shadow-lg">SJ</div>
+              <div>
+                <h1 className="text-xl sm:text-2xl font-bold leading-none">Study Journal</h1>
+                <p className="text-xs text-zinc-500">Topics · Subtopics · Labs</p>
+              </div>
+            </div>
+            <div className="ml-auto flex items-center gap-2">
+              <div className="hidden sm:block w-64">
+                <TextField value={query} onChange={setQuery} placeholder="Search labs, subtopics, notes…" />
+              </div>
+              <button onClick={addTopic} className="rounded-xl px-3 py-2 bg-indigo-600 text-white text-sm font-medium shadow hover:bg-indigo-500">Add Topic</button>
+              <button onClick={exportJson} className="rounded-xl px-3 py-2 bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 text-sm shadow hover:bg-gray-50 dark:hover:bg-zinc-800">Export</button>
+              <button onClick={() => fileInputRef.current?.click()} className="rounded-xl px-3 py-2 bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 text-sm shadow hover:bg-gray-50 dark:hover:bg-zinc-800">Import</button>
+              <input ref={fileInputRef} type="file" accept="application/json" className="hidden" onChange={(e) => e.target.files?.[0] && importJson(e.target.files[0])} />
+            </div>
+          </div>
+        </header>
+
+        {/* Overview Cards */}
+        <section className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-4">
+          <div className="rounded-2xl border border-gray-200 dark:border-zinc-800 bg-white/70 dark:bg-zinc-950/60 p-4 shadow-sm">
+            <div className="flex items-center gap-3">
+              <ProgressRing value={overall.percent} />
+              <div>
+                <div className="text-sm text-zinc-500">Overall Progress</div>
+                <div className="text-lg font-semibold">{overall.percent}%</div>
+              </div>
+            </div>
+          </div>
+          <div className="rounded-2xl border border-gray-200 dark:border-zinc-800 bg-white/70 dark:bg-zinc-950/60 p-4 shadow-sm">
+            <div className="text-sm text-zinc-500">Total Labs</div>
+            <div className="text-lg font-semibold">{overall.total}</div>
+          </div>
+          <div className="rounded-2xl border border-gray-200 dark:border-zinc-800 bg-white/70 dark:bg-zinc-950/60 p-4 shadow-sm">
+            <div className="text-sm text-zinc-500">Done</div>
+            <div className="text-lg font-semibold">{overall.done}</div>
+          </div>
+        </section>
+
+        {/* Body */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mt-6">
+          {/* Sidebar Topics */}
+          <aside className="lg:col-span-4 xl:col-span-3 space-y-3">
+            <div className="text-xs uppercase tracking-wide text-zinc-500">Topics</div>
+            <div className="space-y-2">
+              {state.topics.map((t) => {
+                const totalLabs = t.subtopics.reduce((acc, st) => acc + st.labs.length, 0);
+                const doneLabs = t.subtopics.reduce((acc, st) => acc + st.labs.filter(l => l.status === 'done').length, 0);
+                const pct = totalLabs ? Math.round((doneLabs / totalLabs) * 100) : 0;
+                return (
+                  <button
+                    key={t.id}
+                    onClick={() => setSelectedTopicId(t.id)}
+                    className={`w-full text-left rounded-2xl border transition p-3 shadow-sm ${selectedTopicId === t.id ? 'border-indigo-300/60 bg-indigo-50/60 dark:bg-indigo-950/20' : 'border-gray-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60 hover:bg-gray-50 dark:hover:bg-zinc-900'}`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: t.color || '#4f46e5' }} />
+                      <div className="font-medium truncate">{t.title}</div>
+                      <div className="ml-auto"><Badge>{pct}%</Badge></div>
+                    </div>
+                    {t.notes && (
+                      <div className="mt-2 text-xs text-zinc-500 line-clamp-2">{t.notes}</div>
+                    )}
+                    <div className="mt-3 flex items-center gap-2">
+                      <button onClick={(e) => { e.stopPropagation(); editTopic(t); }} className="text-xs px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 hover:bg-gray-50 dark:hover:bg-zinc-800">Edit</button>
+                      <button onClick={(e) => { e.stopPropagation(); if(confirm('Delete topic?')) deleteTopic(t.id); }} className="text-xs px-2 py-1 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200/40 dark:border-red-900/30 text-red-700 dark:text-red-300 hover:bg-red-100/80 dark:hover:bg-red-900/30">Delete</button>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
+
+          {/* Main Panel */}
+          <main className="lg:col-span-8 xl:col-span-9">
+            {!selectedTopic ? (
+              <div className="rounded-2xl border border-dashed border-gray-300 dark:border-zinc-800 p-8 text-center">
+                <div className="text-lg font-semibold">No topic selected</div>
+                <div className="text-sm text-zinc-500">Create a topic to get started.</div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="h-3.5 w-3.5 rounded-full mt-1" style={{ backgroundColor: selectedTopic.color || '#4f46e5' }} />
+                  <div className="flex-1">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <h2 className="text-xl font-bold">{selectedTopic.title}</h2>
+                      <Chip className="bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">{selectedTopic.subtopics.length} subtopics</Chip>
+                    </div>
+                    {selectedTopic.notes && (
+                      <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">{selectedTopic.notes}</p>
+                    )}
+                  </div>
+                  <button onClick={addSubtopic} className="rounded-xl px-3 py-2 bg-indigo-600 text-white text-sm font-medium shadow hover:bg-indigo-500">Add Subtopic</button>
+                </div>
+
+                {/* Subtopics grid */}
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {filteredSubtopics.map((st) => {
+                    const counts = {
+                      todo: st.labs.filter(l => l.status === 'todo').length,
+                      prog: st.labs.filter(l => l.status === 'in-progress').length,
+                      done: st.labs.filter(l => l.status === 'done').length,
+                    };
+                    return (
+                      <div key={st.id} className="rounded-2xl border border-gray-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60 p-4 shadow-sm">
+                        <div className="flex items-start gap-2">
+                          <h3 className="font-semibold flex-1 pr-6">{st.title}</h3>
+                          <div className="flex gap-2">
+                            <IconButton title="Edit" onClick={() => editSubtopic(st)}><span>✎</span></IconButton>
+                            <IconButton title="Delete" onClick={() => deleteSubtopic(st.id)}><span>🗑️</span></IconButton>
+                          </div>
+                        </div>
+                        {st.notes && <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">{st.notes}</p>}
+
+                        {/* Lab stats */}
+                        <div className="mt-3 flex items-center gap-2 text-xs">
+                          <Badge>{counts.todo} To do</Badge>
+                          <Badge>{counts.prog} In progress</Badge>
+                          <Badge>{counts.done} Done</Badge>
+                        </div>
+
+                        {/* Labs list */}
+                        <div className="mt-3 space-y-2">
+                          {st.labs.map(lab => (
+                            <div key={lab.id} className="rounded-xl border border-gray-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3">
+                              <div className="flex items-center gap-2">
+                                <span className={`h-2.5 w-2.5 rounded-full ${lab.status === 'done' ? 'bg-emerald-500' : lab.status === 'in-progress' ? 'bg-amber-500' : 'bg-gray-300 dark:bg-zinc-700'}`} />
+                                <div className="font-medium flex-1 truncate">{lab.title}</div>
+                                <Select
+                                  value={lab.status}
+                                  onChange={(v) => setLabStatus(st.id, lab.id, v)}
+                                  options={[
+                                    { label: 'To do', value: 'todo' },
+                                    { label: 'In progress', value: 'in-progress' },
+                                    { label: 'Done', value: 'done' },
+                                  ]}
+                                />
+                              </div>
+                              {(lab.link || lab.notes) && (
+                                <div className="mt-2 text-sm text-zinc-600 dark:text-zinc-300 space-y-1">
+                                  {lab.link && <a className="underline" href={lab.link} target="_blank" rel="noreferrer">Link</a>}
+                                  {lab.notes && <p>{lab.notes}</p>}
+                                </div>
+                              )}
+                              <div className="mt-2 flex gap-2">
+                                <button onClick={() => editLab(st.id, lab)} className="text-xs px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 hover:bg-gray-50 dark:hover:bg-zinc-800">Edit</button>
+                                <button onClick={() => deleteLab(st.id, lab.id)} className="text-xs px-2 py-1 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200/40 dark:border-red-900/30 text-red-700 dark:text-red-300 hover:bg-red-100/80 dark:hover:bg-red-900/30">Delete</button>
+                              </div>
+                            </div>
+                          ))}
+                          <button onClick={() => addLab(st.id)} className="w-full rounded-xl px-3 py-2 border border-dashed border-gray-300 dark:border-zinc-700 hover:bg-gray-50 dark:hover:bg-zinc-900 text-sm">+ Add Lab</button>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {filteredSubtopics.length === 0 && (
+                    <div className="col-span-full rounded-2xl border border-dashed border-gray-300 dark:border-zinc-700 p-8 text-center text-sm text-zinc-500">
+                      No results for <span className="font-medium">“{query}”</span> in this topic.
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </main>
+        </div>
+      </div>
+
+      {/* Dialogs */}
+      <Dialog
+        open={dialog.type === 'topic'}
+        onClose={() => setDialog({ type: null, payload: null })}
+        title={dialog.payload?.id ? 'Edit Topic' : 'New Topic'}
+        footer={(
+          <>
+            <button onClick={() => setDialog({ type: null, payload: null })} className="rounded-xl px-3 py-2 bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 text-sm">Cancel</button>
+            <button onClick={() => saveTopic(dialog.payload)} className="rounded-xl px-3 py-2 bg-indigo-600 text-white text-sm font-medium">Save</button>
+          </>
+        )}
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="text-xs text-zinc-500">Title</label>
+            <TextField value={dialog.payload?.title ?? ''} onChange={(v) => setDialog(d => ({ ...d, payload: { ...d.payload, title: v } }))} placeholder="e.g., AWS Networking" />
+          </div>
+          <div>
+            <label className="text-xs text-zinc-500">Accent Color</label>
+            <div className="flex items-center gap-2">
+              <input type="color" value={dialog.payload?.color ?? '#4f46e5'} onChange={(e) => setDialog(d => ({ ...d, payload: { ...d.payload, color: e.target.value } }))} className="h-10 w-16 rounded-xl overflow-hidden border border-gray-200 dark:border-zinc-800" />
+              <div className="flex gap-1">
+                {palette.map(c => (
+                  <button key={c} onClick={() => setDialog(d => ({ ...d, payload: { ...d.payload, color: c } }))} className="h-8 w-8 rounded-xl border border-gray-200 dark:border-zinc-800" style={{ backgroundColor: c }} />
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+        <div>
+          <label className="text-xs text-zinc-500">Notes</label>
+          <TextArea value={dialog.payload?.notes ?? ''} onChange={(v) => setDialog(d => ({ ...d, payload: { ...d.payload, notes: v } }))} placeholder="Optional notes for this topic..." />
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={dialog.type === 'subtopic'}
+        onClose={() => setDialog({ type: null, payload: null })}
+        title={dialog.payload?.id ? 'Edit Subtopic' : 'New Subtopic'}
+        footer={(
+          <>
+            <button onClick={() => setDialog({ type: null, payload: null })} className="rounded-xl px-3 py-2 bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 text-sm">Cancel</button>
+            <button onClick={() => saveSubtopic(dialog.payload)} className="rounded-xl px-3 py-2 bg-indigo-600 text-white text-sm font-medium">Save</button>
+          </>
+        )}
+      >
+        <div className="grid grid-cols-1 gap-3">
+          <div>
+            <label className="text-xs text-zinc-500">Title</label>
+            <TextField value={dialog.payload?.title ?? ''} onChange={(v) => setDialog(d => ({ ...d, payload: { ...d.payload, title: v } }))} placeholder="e.g., VPC Basics" />
+          </div>
+          <div>
+            <label className="text-xs text-zinc-500">Notes</label>
+            <TextArea value={dialog.payload?.notes ?? ''} onChange={(v) => setDialog(d => ({ ...d, payload: { ...d.payload, notes: v } }))} placeholder="Optional notes for this subtopic..." />
+          </div>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={dialog.type === 'lab'}
+        onClose={() => setDialog({ type: null, payload: null })}
+        title={dialog.payload?.id ? 'Edit Lab' : 'New Lab'}
+        footer={(
+          <>
+            <button onClick={() => setDialog({ type: null, payload: null })} className="rounded-xl px-3 py-2 bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 text-sm">Cancel</button>
+            <button onClick={() => saveLab(dialog.payload)} className="rounded-xl px-3 py-2 bg-indigo-600 text-white text-sm font-medium">Save</button>
+          </>
+        )}
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="sm:col-span-2">
+            <label className="text-xs text-zinc-500">Title</label>
+            <TextField value={dialog.payload?.title ?? ''} onChange={(v) => setDialog(d => ({ ...d, payload: { ...d.payload, title: v } }))} placeholder="e.g., Create a VPC" />
+          </div>
+          <div>
+            <label className="text-xs text-zinc-500">Status</label>
+            <Select value={dialog.payload?.status ?? 'todo'} onChange={(v) => setDialog(d => ({ ...d, payload: { ...d.payload, status: v } }))} options={[{label:'To do', value:'todo'},{label:'In progress', value:'in-progress'},{label:'Done', value:'done'}]} />
+          </div>
+          <div>
+            <label className="text-xs text-zinc-500">Link (optional)</label>
+            <TextField value={dialog.payload?.link ?? ''} onChange={(v) => setDialog(d => ({ ...d, payload: { ...d.payload, link: v } }))} placeholder="https://…" />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="text-xs text-zinc-500">Notes</label>
+            <TextArea value={dialog.payload?.notes ?? ''} onChange={(v) => setDialog(d => ({ ...d, payload: { ...d.payload, notes: v } }))} placeholder="Optional details, commands, tips…" />
+          </div>
+        </div>
+      </Dialog>
+    </div>
+  );
+}
